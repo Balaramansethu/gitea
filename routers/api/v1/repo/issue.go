@@ -349,14 +349,46 @@ func ListIssues(ctx *context.APIContext) {
 
 	isClosed := common.ParseIssueFilterStateIsClosed(ctx.FormString("state"))
 	keyword := ctx.FormTrim("q")
+	listOptions := utils.GetListOptions(ctx)
 
 	var labelIDs []int64
+	var noMatchingLabels bool
 	if labelsParam := ctx.FormTrim("labels"); labelsParam != "" {
-		labelIDs, err = issues_model.GetLabelIDsInRepoByNames(ctx, ctx.Repo.Repository.ID, strings.Split(labelsParam, ","))
+		labelNames := strings.Split(labelsParam, ",")
+		var repoLabels []*issues_model.Label
+		repoLabels, err = issues_model.GetLabelsInRepoByNames(ctx, ctx.Repo.Repository.ID, labelNames)
 		if err != nil {
 			ctx.APIErrorInternal(err)
 			return
 		}
+		matchedNames := container.Set[string]{}
+		for _, l := range repoLabels {
+			labelIDs = append(labelIDs, l.ID)
+			matchedNames.Add(l.Name)
+		}
+		// Only fall back to the organization's labels for names the repository itself doesn't have:
+		// a name that is both a repository label and an organization label must keep matching the
+		// repository label alone, since an issue needs every name in "labels" and could otherwise be
+		// wrongly required to also carry the unrelated organization label with the same name.
+		if ctx.Repo.Owner.IsOrganization() {
+			var remainingNames []string
+			for _, name := range labelNames {
+				if !matchedNames.Contains(name) {
+					remainingNames = append(remainingNames, name)
+				}
+			}
+			if len(remainingNames) > 0 {
+				var orgLabelIDs []int64
+				orgLabelIDs, err = issues_model.GetLabelIDsInOrgByNames(ctx, ctx.Repo.Owner.ID, remainingNames)
+				if err != nil {
+					ctx.APIErrorInternal(err)
+					return
+				}
+				labelIDs = append(labelIDs, orgLabelIDs...)
+			}
+		}
+		// none of the given label names exist in the repository or its organization: the filter must match nothing
+		noMatchingLabels = len(labelIDs) == 0
 	}
 
 	var excludedLabelIDs []int64
@@ -405,11 +437,16 @@ func ListIssues(ctx *context.APIContext) {
 		}
 	}
 
-	listOptions := utils.GetListOptions(ctx)
-
 	isPull, ok := common.ParseIssueFilterTypeIsPullWithPermission(ctx.Repo.Permission, ctx.FormString("type"))
 	if !ok {
 		ctx.APIError(http.StatusForbidden, "no permission to read issues or pulls")
+		return
+	}
+
+	if noMatchingLabels {
+		ctx.SetLinkHeader(0, listOptions.PageSize)
+		ctx.SetTotalCountHeader(0)
+		ctx.JSON(http.StatusOK, convert.ToAPIIssueList(ctx, ctx.Doer, issues_model.IssueList{}))
 		return
 	}
 

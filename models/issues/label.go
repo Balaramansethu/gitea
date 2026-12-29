@@ -371,6 +371,23 @@ func GetLabelInRepoByID(ctx context.Context, repoID, labelID int64) (*Label, err
 	return l, nil
 }
 
+// GetLabelsInRepoByNames returns a list of labels (with their Name) in given repository matching
+// labelNames, silently ignoring names that do not belong to the repository, same contract as
+// GetLabelIDsInRepoByNames. Callers that need to tell which given names actually matched a
+// repository label (for example, to only fall back to the owning organization's labels for the
+// names that didn't) use this instead of the ID-only variant.
+func GetLabelsInRepoByNames(ctx context.Context, repoID int64, labelNames []string) ([]*Label, error) {
+	labels := make([]*Label, 0, len(labelNames))
+	if len(labelNames) == 0 || repoID <= 0 {
+		return labels, nil
+	}
+	return labels, db.GetEngine(ctx).
+		Where("repo_id = ?", repoID).
+		In("name", labelNames).
+		Asc("name").
+		Find(&labels)
+}
+
 // GetLabelIDsInRepoByNames returns a list of labelIDs by names in a given
 // repository.
 // it silently ignores label names that do not belong to the repository.
